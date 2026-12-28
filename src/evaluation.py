@@ -51,24 +51,26 @@ def paired_report(db, *, source_id: str = "forestry", base_arm: str, test_arm: s
     for arm in (base_arm, test_arm):
         runs = db.all("SELECT * FROM runs WHERE source_id=? AND arm=?", (source_id, arm))
         run_ids = [r["run_id"] for r in runs]
+        snap_ids = [
+            s["snapshot_id"]
+            for rid in run_ids
+            for s in db.all("SELECT snapshot_id FROM snapshots WHERE run_id=?", (rid,))
+        ]
         requests = sum(
             (r["requests"] or 0) for rid in run_ids
             for r in db.all("SELECT requests FROM budget_entries WHERE run_id=?", (rid,))
         )
-        obs = sum(
-            len(db.all("SELECT obs_id FROM position_observations WHERE snapshot_id=?", (r["run_id"],)))
-            for r in runs
-        )
-        trees = len(db.all("SELECT tree_id FROM trees WHERE generator_version LIKE 'v0.3%'"))
-        review_items = len(db.all("SELECT item_id FROM review_items"))
-        change_events = len(db.all("SELECT event_id FROM change_events"))
+
+        def count(sql: str, ids: list[str]) -> int:
+            return sum(len(db.all(sql, (sid,))) for sid in ids)
+
         out[arm] = {
             "runs": len(runs),
             "statuses": [r["status"] for r in runs],
             "requests": requests,
-            "observations_in_run": obs,
-            "trees_total": trees,
-            "review_items_total": review_items,
-            "change_events_total": change_events,
+            "observations": count("SELECT obs_id FROM position_observations WHERE snapshot_id=?", snap_ids),
+            "trees": count("SELECT tree_id FROM trees WHERE snapshot_id=?", snap_ids),
+            "review_items": count("SELECT item_id FROM review_items WHERE snapshot_id=?", snap_ids),
+            "change_events": count("SELECT event_id FROM change_events WHERE to_snapshot=?", snap_ids),
         }
     return {"base": base_arm, "test": test_arm, "arms": out, "note": "仅事实汇总，三问独立贡献未检验"}

@@ -43,6 +43,9 @@ def build_parser() -> argparse.ArgumentParser:
     gq.add_argument("--snapshot", required=True)
     gq.add_argument("--url", required=True)
     gq.add_argument("--compare", action="store_true", help="同时给出与 D0 平铺表查询的对比")
+    pl = sub.add_parser("pilot")
+    pl.add_argument("--requests", type=int, default=6)
+    pl.add_argument("--source", default="forestry")
     sub.add_parser("serve")
     return p
 
@@ -93,6 +96,17 @@ def main() -> None:
                 },
                 ensure_ascii=False, default=str, indent=2,
             ))
+    elif args.cmd == "pilot":
+        from pathlib import Path
+        from .experiment import run_pilot
+
+        report = run_pilot(
+            base_config=Path(args.config),
+            base_dir=Path(args.config).resolve().parent,
+            requests=args.requests,
+            source_id=args.source,
+        )
+        print(json.dumps(report, ensure_ascii=False, default=str, indent=2)[:6000])
     elif args.cmd == "serve":
         import uvicorn
 

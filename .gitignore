@@ -231,3 +231,5 @@ checkpoints.sqlite-wal
 checkpoints.sqlite-shm
 artifacts/
 logs/
+
+pilot/

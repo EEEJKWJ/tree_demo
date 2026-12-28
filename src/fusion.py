@@ -71,6 +71,22 @@ def fuse_positions(
             }
         )
 
+    # 同一来源页（source_group）内的重复入口（如顶部导航 + 页脚导航）合并为一条最强证据，
+    # 不制造跨来源冲突；跨来源页的父级分歧才进入方案 B 裁决。
+    for child_url, parent_map in list(candidates.items()):
+        by_group: dict[str, list[tuple[str, list[dict[str, Any]]]]] = defaultdict(list)
+        for parent_url, items in parent_map.items():
+            for g in {i["source_group"] for i in items}:
+                by_group[g].append((parent_url, items))
+        collapsed: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for _g, pairs in by_group.items():
+            best_parent, best_items = max(
+                pairs,
+                key=lambda x: max(EVIDENCE_RANK.get(i["source_type"], 0) for i in x[1]),
+            )
+            collapsed[best_parent].extend(best_items)
+        candidates[child_url] = dict(collapsed)
+
     accepted: list[dict[str, Any]] = []
     contested: list[dict[str, Any]] = []
     positions: dict[str, dict[str, Any]] = {}
