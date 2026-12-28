@@ -129,6 +129,17 @@ CREATE TABLE IF NOT EXISTS change_events (
     detected_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS review_items (
+    item_id TEXT PRIMARY KEY,
+    snapshot_id TEXT NOT NULL,
+    child_url TEXT,
+    candidate_parents_json TEXT NOT NULL,
+    conflict_reason TEXT,
+    status TEXT NOT NULL,
+    decision TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS annotations (
     unit_id TEXT PRIMARY KEY,
     reviewer_code TEXT,

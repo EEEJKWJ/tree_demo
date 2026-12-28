@@ -30,6 +30,15 @@ def build_parser() -> argparse.ArgumentParser:
     ev = sub.add_parser("events")
     ev.add_argument("--run-id", required=True)
     sub.add_parser("approvals")
+    ea = sub.add_parser("eval-arm")
+    ea.add_argument("--arm", required=True)
+    ea.add_argument("--source", default="forestry")
+    ea.add_argument("--pipeline", choices=["discovery", "monitor"], default="discovery")
+    ea.add_argument("--budget-requests", type=int)
+    er = sub.add_parser("eval-report")
+    er.add_argument("--base", required=True)
+    er.add_argument("--test", required=True)
+    er.add_argument("--source", default="forestry")
     sub.add_parser("serve")
     return p
 
@@ -53,6 +62,16 @@ def main() -> None:
             print(row["seq"], row["node"], row["event_type"], row["payload_json"][:200])
     elif args.cmd == "approvals":
         print(json.dumps(runner.pending_approvals(), ensure_ascii=False, default=str, indent=2))
+    elif args.cmd == "eval-arm":
+        from .evaluation import run_arm
+
+        override = {"per_run_requests": args.budget_requests} if args.budget_requests else None
+        out = run_arm(runner, arm=args.arm, source_id=args.source, pipeline=args.pipeline, budget_override=override)
+        print(json.dumps({"run_id": out["run_id"], "status": out["status"], "arm": args.arm}, ensure_ascii=False, indent=2))
+    elif args.cmd == "eval-report":
+        from .evaluation import paired_report
+
+        print(json.dumps(paired_report(runner.db, source_id=args.source, base_arm=args.base, test_arm=args.test), ensure_ascii=False, indent=2))
     elif args.cmd == "serve":
         import uvicorn
 

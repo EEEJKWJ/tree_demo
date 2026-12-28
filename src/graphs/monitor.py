@@ -12,6 +12,7 @@ from ..config import Config
 from ..db import Database, jdump, new_id, now_iso
 from ..fetcher import Fetcher
 from ..gateway import BudgetExceeded, BudgetGuard, ToolGateway
+from ..matching import match_positions
 from .common import archive_fetch, call_with_approval
 from .discovery import VERSION, fetch_result_to_dict
 from .state import RunState
@@ -135,65 +136,22 @@ def build_monitor_graph(
         return {"frontier": frontier, "visited": list(visited), "steps": steps, "fetched_state_ids": fetched, "errors": errors}
 
     def align_positions(state: RunState) -> dict[str, Any]:
-        base = state.get("baseline_snapshot_id")
-        proposals: list[dict[str, Any]] = []
-        if base:
-            old_rows = db.all("SELECT * FROM position_observations WHERE snapshot_id=?", (base,))
-            new_rows = db.all("SELECT * FROM position_observations WHERE snapshot_id=?", (state["snapshot_id"],))
-            old_urls = {r["raw_child_url"] for r in old_rows}
-            new_urls = {r["raw_child_url"] for r in new_rows}
-            for url in sorted(new_urls - old_urls):
-                proposals.append(
-                    {
-                        "event_type": "新增路径候选",
-                        "old_path": None,
-                        "new_path": url,
-                        "old_url": None,
-                        "new_url": url,
-                        "cause_class": "待核实",
-                        "system_verdict": "本期新见，需确认是否上期未覆盖或真实新增",
-                    }
-                )
-            for url in sorted(old_urls - new_urls):
-                proposals.append(
-                    {
-                        "event_type": "疑似删除或采集缺抓",
-                        "old_path": url,
-                        "new_path": None,
-                        "old_url": url,
-                        "new_url": None,
-                        "cause_class": "待核实",
-                        "system_verdict": "上期有、本期无，需复查父页与目标网址区分入口撤下与缺抓",
-                    }
-                )
-        db.append_event(state["run_id"], "align_positions", "aligned", {"proposals": len(proposals)})
-        return {"proposals": proposals}
-
-    def classify_changes(state: RunState) -> dict[str, Any]:
-        change_ids: list[str] = []
-        for p in state.get("proposals", []):
-            event_id = new_id("evt")
-            db.insert(
-                "change_events",
-                {
-                    "event_id": event_id,
-                    "from_snapshot": state.get("baseline_snapshot_id"),
-                    "to_snapshot": state["snapshot_id"],
-                    "position_id": None,
-                    "event_type": p["event_type"],
-                    "old_path": p["old_path"],
-                    "new_path": p["new_path"],
-                    "old_url": p["old_url"],
-                    "new_url": p["new_url"],
-                    "evidence_ids_json": "[]",
-                    "cause_class": p["cause_class"],
-                    "system_verdict": p["system_verdict"],
-                    "review_status": "待核",
-                    "detected_at": now_iso(),
-                },
-            )
-            change_ids.append(event_id)
-        return {"change_ids": change_ids}
+        result = match_positions(
+            db,
+            baseline_snapshot_id=state.get("baseline_snapshot_id"),
+            current_snapshot_id=state["snapshot_id"],
+            source_id=state["source_id"],
+            generator_version=VERSION,
+        )
+        proposals = result["proposals"]
+        change_ids = [p["event_id"] for p in proposals]
+        db.append_event(
+            state["run_id"],
+            "align_positions",
+            "aligned",
+            {"proposals": len(proposals), "gen_changed": result["gen_changed"]},
+        )
+        return {"proposals": proposals, "change_ids": change_ids}
 
     def draft_review_sheet(state: RunState) -> dict[str, Any]:
         decision = interrupt(
@@ -251,14 +209,12 @@ def build_monitor_graph(
     graph.add_node("load_baseline", load_baseline)
     graph.add_node("fetch_delta", fetch_delta)
     graph.add_node("align_positions", align_positions)
-    graph.add_node("classify_changes", classify_changes)
     graph.add_node("draft_review_sheet", draft_review_sheet)
     graph.add_node("finalize", finalize)
     graph.add_edge(START, "load_baseline")
     graph.add_edge("load_baseline", "fetch_delta")
     graph.add_edge("fetch_delta", "align_positions")
-    graph.add_edge("align_positions", "classify_changes")
-    graph.add_edge("classify_changes", "draft_review_sheet")
+    graph.add_edge("align_positions", "draft_review_sheet")
     graph.add_edge("draft_review_sheet", "finalize")
     graph.add_edge("finalize", END)
 

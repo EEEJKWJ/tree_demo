@@ -11,11 +11,12 @@ from ..classifier import ModelClient, classify_list
 from ..config import Config
 from ..db import Database, jdump, new_id, now_iso
 from ..fetcher import Fetcher, FetchResult
+from ..fusion import fuse_positions
 from ..gateway import BudgetExceeded, BudgetGuard, ToolGateway
 from .common import archive_fetch, call_with_approval
 from .state import RunState
 
-VERSION = "v0.3-draft"
+VERSION = "v0.3-fusion"
 
 
 def fetch_result_to_dict(r: FetchResult, artifacts_dir: Path | None = None) -> dict[str, Any]:
@@ -184,23 +185,19 @@ def build_discovery_graph(
         return {"observation_ids": observation_ids}
 
     def fuse_tree(state: RunState) -> dict[str, Any]:
-        obs = db.all(
-            "SELECT * FROM position_observations WHERE snapshot_id=? AND list_verdict='是'",
-            (state["snapshot_id"],),
+        fused = fuse_positions(
+            db,
+            snapshot_id=state["snapshot_id"],
+            source_id=state["source_id"],
+            generator_version=VERSION,
         )
-        tree_id = new_id("tree")
-        db.insert(
-            "trees",
-            {
-                "tree_id": tree_id,
-                "snapshot_id": state["snapshot_id"],
-                "accepted_observation_ids_json": jdump([o["obs_id"] for o in obs]),
-                "generator_version": VERSION,
-                "created_at": now_iso(),
-            },
+        db.append_event(
+            state["run_id"],
+            "fuse_tree",
+            "tree_fused",
+            {"tree_id": fused["tree_id"], "accepted": fused["accepted"], "contested": fused["contested"]},
         )
-        db.append_event(state["run_id"], "fuse_tree", "tree_drafted", {"tree_id": tree_id, "accepted": len(obs)})
-        return {"result": {"tree_id": tree_id, "accepted": len(obs)}}
+        return {"result": fused}
 
     def plan_review(state: RunState) -> dict[str, Any]:
         decision = interrupt(

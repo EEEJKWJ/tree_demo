@@ -76,21 +76,22 @@ def archive_fetch(db: Database, state: dict[str, Any], fetch_result: dict[str, A
         },
     )
     edges, breadcrumb = extract_entries(fetch_result.get("html", ""), fetch_result["final_url"])
+    edge_pairs = [(new_id("ev"), e) for e in edges]
     db.many(
         "entry_edges",
         [
             {
-                "edge_id": new_id("edge"),
+                "edge_id": ev_id,
                 "snapshot_id": snapshot_id,
                 "source_state_id": state_id,
                 **e,
             }
-            for e in edges
+            for ev_id, e in edge_pairs
         ],
     )
     evidence_rows = [
         {
-            "evidence_id": new_id("ev"),
+            "evidence_id": ev_id,
             "snapshot_id": snapshot_id,
             "kind": "entry_edge",
             "from_state_id": state_id,
@@ -102,7 +103,7 @@ def archive_fetch(db: Database, state: dict[str, Any], fetch_result: dict[str, A
             "source_group": e["source_type"],
             "created_at": now_iso(),
         }
-        for e in edges
+        for ev_id, e in edge_pairs
     ]
     db.many("evidence", evidence_rows)
     return state_id, edges, breadcrumb
