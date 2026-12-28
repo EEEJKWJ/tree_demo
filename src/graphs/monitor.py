@@ -13,6 +13,7 @@ from ..db import Database, jdump, new_id, now_iso
 from ..fetcher import Fetcher
 from ..gateway import BudgetExceeded, BudgetGuard, ToolGateway
 from ..matching import match_positions
+from ..recheck import recheck_suspects
 from .common import archive_fetch, call_with_approval
 from .discovery import VERSION, fetch_result_to_dict
 from .state import RunState
@@ -153,6 +154,21 @@ def build_monitor_graph(
         )
         return {"proposals": proposals, "change_ids": change_ids}
 
+    def verify_suspects(state: RunState) -> dict[str, Any]:
+        ratio = float(config.monitoring.get("parent_recheck_budget_ratio", 0.4))
+        cap = max(1, min(5, int(int(state["budget"].get("per_run_requests", 10) * ratio))))
+        out = recheck_suspects(
+            db=db,
+            config=config,
+            fetcher=fetcher,
+            gateway=gateway,
+            state=state,
+            artifacts_dir=artifacts_dir,
+            max_rechecks=cap,
+        )
+        db.append_event(state["run_id"], "verify_suspects", "recheck_finished", {"updated_events": out["updated_events"]})
+        return {"recheck": out}
+
     def draft_review_sheet(state: RunState) -> dict[str, Any]:
         decision = interrupt(
             {
@@ -209,12 +225,14 @@ def build_monitor_graph(
     graph.add_node("load_baseline", load_baseline)
     graph.add_node("fetch_delta", fetch_delta)
     graph.add_node("align_positions", align_positions)
+    graph.add_node("verify_suspects", verify_suspects)
     graph.add_node("draft_review_sheet", draft_review_sheet)
     graph.add_node("finalize", finalize)
     graph.add_edge(START, "load_baseline")
     graph.add_edge("load_baseline", "fetch_delta")
     graph.add_edge("fetch_delta", "align_positions")
-    graph.add_edge("align_positions", "draft_review_sheet")
+    graph.add_edge("align_positions", "verify_suspects")
+    graph.add_edge("verify_suspects", "draft_review_sheet")
     graph.add_edge("draft_review_sheet", "finalize")
     graph.add_edge("finalize", END)
 

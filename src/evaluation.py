@@ -6,7 +6,7 @@ from .runner import Runner
 
 ARM_MATRIX = [
     {"arm": "D0", "question": "图", "implemented": False, "desc": "平铺动作与结果表（同历史、同候选、同预算）"},
-    {"arm": "D1", "question": "图", "implemented": "partial", "desc": "D0 + 证据图 G₀ 与来源表查询（当前实现为证据表融合，图查询待补）"},
+    {"arm": "D1", "question": "图", "implemented": True, "desc": "D0 + 证据图 G₀ 与来源表查询（entry_sources/paths/conflicts/coverage_gaps + 与平铺表同证据代价对比）"},
     {"arm": "D2a", "question": "反馈", "implemented": False, "desc": "D1 + 原始事实"},
     {"arm": "D2b", "question": "反馈", "implemented": False, "desc": "D1 + 由事实推导的待核问题"},
     {"arm": "D2c", "question": "反馈", "implemented": False, "desc": "D1 + 直接列出未核入口清单"},
@@ -14,7 +14,7 @@ ARM_MATRIX = [
     {"arm": "D3b", "question": "模型", "implemented": "partial", "desc": "API 模型处理难例（需配置凭据，同候选/证据/动作上限）"},
     {"arm": "M0", "question": "图", "implemented": False, "desc": "路径文本 + URL 精确匹配"},
     {"arm": "M1", "question": "图", "implemented": True, "desc": "位置编号 + 入口证据 + 页面指纹 + 面包屑匹配"},
-    {"arm": "M2", "question": "反馈", "implemented": "partial", "desc": "M1 + 疑点优先复查父页/相邻栏目/目标列表（父页复查已实现，定向疑点复查待补）"},
+    {"arm": "M2", "question": "反馈", "implemented": True, "desc": "M1 + 疑点优先复查父页/相邻栏目/目标列表（按序去重复查，结果回写事件证据与成因）"},
     {"arm": "M3", "question": "模型", "implemented": False, "desc": "M2 + API 模型判跨期对应歧义"},
 ]
 

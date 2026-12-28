@@ -39,6 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--base", required=True)
     er.add_argument("--test", required=True)
     er.add_argument("--source", default="forestry")
+    gq = sub.add_parser("graph-query")
+    gq.add_argument("--snapshot", required=True)
+    gq.add_argument("--url", required=True)
+    gq.add_argument("--compare", action="store_true", help="同时给出与 D0 平铺表查询的对比")
     sub.add_parser("serve")
     return p
 
@@ -72,6 +76,23 @@ def main() -> None:
         from .evaluation import paired_report
 
         print(json.dumps(paired_report(runner.db, source_id=args.source, base_arm=args.base, test_arm=args.test), ensure_ascii=False, indent=2))
+    elif args.cmd == "graph-query":
+        from .graph_query import EvidenceGraph, compare_query
+
+        if args.compare:
+            print(json.dumps(compare_query(runner.db, args.snapshot, args.url), ensure_ascii=False, default=str, indent=2))
+        else:
+            g = EvidenceGraph(runner.db, args.snapshot)
+            print(json.dumps(
+                {
+                    "entries": g.entry_sources_for(args.url),
+                    "paths": g.paths_to(args.url),
+                    "conflicts": g.conflicts_for(args.url),
+                    "coverage_gaps": g.coverage_gaps()[:20],
+                    "cost": g.query_cost(),
+                },
+                ensure_ascii=False, default=str, indent=2,
+            ))
     elif args.cmd == "serve":
         import uvicorn
 

@@ -106,4 +106,4 @@ def archive_fetch(db: Database, state: dict[str, Any], fetch_result: dict[str, A
         for ev_id, e in edge_pairs
     ]
     db.many("evidence", evidence_rows)
-    return state_id, edges, breadcrumb
+    return state_id, [{**e, "edge_id": ev_id} for ev_id, e in edge_pairs], breadcrumb

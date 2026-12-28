@@ -12,6 +12,7 @@ from ..config import Config
 from ..db import Database, jdump, new_id, now_iso
 from ..fetcher import Fetcher, FetchResult
 from ..fusion import fuse_positions
+from ..graph_query import EvidenceGraph
 from ..gateway import BudgetExceeded, BudgetGuard, ToolGateway
 from .common import archive_fetch, call_with_approval
 from .state import RunState
@@ -200,6 +201,15 @@ def build_discovery_graph(
         return {"result": fused}
 
     def plan_review(state: RunState) -> dict[str, Any]:
+        graph = EvidenceGraph(db, state["snapshot_id"])
+        accepted = {
+            p["url"] for p in db.all("SELECT url FROM column_positions WHERE source_id=?", (state["source_id"],))
+        }
+        conflicts = {
+            url: graph.conflicts_for(url)
+            for url in list(accepted)[:20]
+            if graph.conflicts_for(url)
+        }
         decision = interrupt(
             {
                 "type": "plan_review",
@@ -207,6 +217,9 @@ def build_discovery_graph(
                 "visited_count": len(state.get("visited", [])),
                 "errors": state.get("errors", []),
                 "frontier_remaining": len(state.get("frontier", [])),
+                "coverage_gaps": graph.coverage_gaps(accepted)[:20],
+                "graph_conflicts": conflicts,
+                "graph_cost": graph.query_cost(),
             }
         )
         action = decision.get("action", "approve")
