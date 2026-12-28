@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from .runner import Runner
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="tree_demo", description="栏目结构监控多 Agent 系统（本路线 v0.3）")
+    p.add_argument("--config", default=str(Path(__file__).resolve().parent.parent / "config.yaml"))
+    p.add_argument("--auto-approve", action="store_true", help="仅用于离线测试，跳过写操作审批")
+    p.add_argument("--use-model", action="store_true", help="难例调用外部 API 模型")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init-db")
+    r = sub.add_parser("run")
+    r.add_argument("--source", default="forestry")
+    r.add_argument("--pipeline", choices=["discovery", "monitor"], default="discovery")
+    r.add_argument("--budget-requests", type=int)
+    r.add_argument("--arm", default="baseline")
+
+    res = sub.add_parser("resume")
+    res.add_argument("--run-id", required=True)
+    res.add_argument("--decision", required=True, help='JSON, e.g. \'{"action":"approve"}\'')
+
+    st = sub.add_parser("status")
+    st.add_argument("--run-id", required=True)
+    ev = sub.add_parser("events")
+    ev.add_argument("--run-id", required=True)
+    sub.add_parser("approvals")
+    sub.add_parser("serve")
+    return p
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    runner = Runner(args.config, auto_approve=args.auto_approve, use_model=args.use_model)
+    if args.cmd == "init-db":
+        print(f"db initialized: {runner.db.path}")
+    elif args.cmd == "run":
+        override = {"per_run_requests": args.budget_requests} if args.budget_requests else None
+        out = runner.start_run(args.source, args.pipeline, budget_override=override, arm=args.arm)
+        print(json.dumps(out, ensure_ascii=False, default=str, indent=2)[:4000])
+    elif args.cmd == "resume":
+        out = runner.resume(args.run_id, json.loads(args.decision))
+        print(json.dumps(out, ensure_ascii=False, default=str, indent=2)[:4000])
+    elif args.cmd == "status":
+        print(json.dumps(runner.status(args.run_id), ensure_ascii=False, default=str, indent=2))
+    elif args.cmd == "events":
+        for row in runner.db.all("SELECT seq, node, event_type, payload_json FROM run_events WHERE run_id=? ORDER BY seq", (args.run_id,)):
+            print(row["seq"], row["node"], row["event_type"], row["payload_json"][:200])
+    elif args.cmd == "approvals":
+        print(json.dumps(runner.pending_approvals(), ensure_ascii=False, default=str, indent=2))
+    elif args.cmd == "serve":
+        import uvicorn
+
+        from .api import create_app
+
+        uvicorn.run(create_app(runner), host="127.0.0.1", port=8765)
+
+
+if __name__ == "__main__":
+    main()

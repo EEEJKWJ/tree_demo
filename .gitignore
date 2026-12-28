@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# 本路线本地运行产物
+agent.sqlite
+agent.sqlite-wal
+agent.sqlite-shm
+checkpoints.sqlite
+checkpoints.sqlite-wal
+checkpoints.sqlite-shm
+artifacts/
+logs/
