@@ -140,16 +140,37 @@ def test_fusion_contested_goes_to_review(tmp_path):
     _edge(db, "e1", "s1", "st_home", a, "栏目A", "official_nav")
     _edge(db, "e2", "s1", "st_home", b, "栏目B", "official_nav")
     _edge(db, "e3", "s1", "st_a", child, "基层信息", "official_nav")
-    _edge(db, "e4", "s1", "st_b", child, "基层信息", "body")
+    _edge(db, "e3b", "s1", "st_a", child, "基层信息", "breadcrumb")
+    _edge(db, "e4", "s1", "st_b", child, "基层信息", "official_nav")
+    _edge(db, "e4b", "s1", "st_b", child, "基层信息", "breadcrumb")
     _obs(db, "o1", "s1", home, a, "栏目A")
     _obs(db, "o2", "s1", home, b, "栏目B")
     _obs(db, "o3", "s1", a, child, "基层信息")
     _obs(db, "o4", "s1", b, child, "基层信息")
 
-    out = fuse_positions(db, snapshot_id="s1", source_id="forestry", generator_version="v0.3-fusion")
+    out = fuse_positions(db, snapshot_id="s1", source_id="forestry", generator_version="v0.6-fusion")
     assert out["contested"] == 1
     assert len(db.all("SELECT * FROM review_items WHERE status='待核'")) == 1
     assert db.one("SELECT * FROM column_positions WHERE url=?", (child,)) is None
+
+
+def test_body_links_are_auxiliary_only(tmp_path):
+    db = Database(tmp_path / "f3.db")
+    db.init_db()
+    _snap(db, "s1")
+    home, a, b, child = f"{BASE}/", f"{BASE}/a/", f"{BASE}/b/", f"{BASE}/child.jhtml"
+    for sid, url in [("st_home", home), ("st_a", a), ("st_b", b), ("st_child", child)]:
+        _state(db, sid, "s1", url)
+    _edge(db, "e1", "s1", "st_home", a, "栏目A", "official_nav")
+    _edge(db, "e2", "s1", "st_a", child, "基层信息", "official_nav")
+    _edge(db, "e3", "s1", "st_b", child, "基层信息", "body")
+    _obs(db, "o1", "s1", home, a, "栏目A")
+    _obs(db, "o2", "s1", a, child, "基层信息")
+    out = fuse_positions(db, snapshot_id="s1", source_id="forestry", generator_version="v0.6-fusion")
+    assert out["contested"] == 0
+    assert db.one("SELECT * FROM review_items") is None
+    pos = db.one("SELECT * FROM column_positions WHERE url=?", (child,))
+    assert "auxiliary_evidence_ids" in pos["match_basis_json"]
 
 
 def test_cross_period_matching_and_change_types(tmp_path):

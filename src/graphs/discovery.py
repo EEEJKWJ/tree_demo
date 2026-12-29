@@ -17,7 +17,7 @@ from ..gateway import BudgetExceeded, BudgetGuard, ToolGateway
 from .common import archive_fetch, call_with_approval
 from .state import RunState
 
-VERSION = "v0.3-fusion"
+VERSION = "v0.6-fusion"
 
 
 def fetch_result_to_dict(r: FetchResult, artifacts_dir: Path | None = None) -> dict[str, Any]:

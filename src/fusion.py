@@ -41,14 +41,17 @@ def fuse_positions(
     source_id: str,
     generator_version: str,
 ) -> dict[str, Any]:
-    """方案 B 证据融合：按场景、来源依赖、冲突与结构约束裁决，争议交人工，同源多路径暂不合并。"""
+    """方案 B 证据融合：仅正式导航/位置栏参与父子裁决，正文链接只作辅助证据与同源关联；
+    按来源组、冲突与结构约束裁决，争议交人工，同源多路径暂不合并。"""
     states = {r["state_id"]: r for r in db.all("SELECT * FROM page_states WHERE snapshot_id=?", (snapshot_id,))}
     edges = db.all("SELECT * FROM entry_edges WHERE snapshot_id=?", (snapshot_id,))
     obs = db.all("SELECT * FROM position_observations WHERE snapshot_id=?", (snapshot_id,))
     verdict_by_url = {o["raw_child_url"]: o["list_verdict"] for o in obs}
 
-    # 候选父子边：来源分组按 source_state_id，避免同源派生记录重复计票
+    # 正式导航与位置栏是父子路径的结构证据；正文链接仅作辅助证据与同源关联，
+    # 不单独制造父级冲突（v0.6 收紧规则，回应小试中 142 条待核冲突的负结果）。
     candidates: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    auxiliary: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in edges:
         if e["source_type"] not in ("official_nav", "breadcrumb", "body"):
             continue
@@ -59,17 +62,18 @@ def fuse_positions(
         child_url = e["resolved_url"]
         if parent_url == child_url:
             continue
-        child_verdict = verdict_by_url.get(child_url, "待核")
-        candidates[child_url][parent_url].append(
-            {
-                "anchor_text": e["anchor_text"],
-                "source_type": e["source_type"],
-                "source_group": e["source_state_id"],
-                "edge_id": e["edge_id"],
-                "context": e["context"],
-                "child_verdict": child_verdict,
-            }
-        )
+        rec = {
+            "anchor_text": e["anchor_text"],
+            "source_type": e["source_type"],
+            "source_group": e["source_state_id"],
+            "edge_id": e["edge_id"],
+            "context": e["context"],
+            "child_verdict": verdict_by_url.get(child_url, "待核"),
+        }
+        if e["source_type"] == "body":
+            auxiliary[child_url].append(rec)
+        else:
+            candidates[child_url][parent_url].append(rec)
 
     # 同一来源页（source_group）内的重复入口（如顶部导航 + 页脚导航）合并为一条最强证据，
     # 不制造跨来源冲突；跨来源页的父级分歧才进入方案 B 裁决。
@@ -91,6 +95,24 @@ def fuse_positions(
     contested: list[dict[str, Any]] = []
     positions: dict[str, dict[str, Any]] = {}
     by_url: dict[str, str] = {}
+    by_pair: dict[tuple[str, str], str] = {}
+    accepted_parents_by_url: dict[str, set[str]] = defaultdict(set)
+
+    def add_review_item(child_url: str, parents: list[dict[str, Any]], reason: str) -> None:
+        contested.append({"child_url": child_url, "candidate_parents": parents, "reason": reason})
+        db.insert(
+            "review_items",
+            {
+                "item_id": new_id("rev"),
+                "snapshot_id": snapshot_id,
+                "child_url": child_url,
+                "candidate_parents_json": jdump(parents),
+                "conflict_reason": reason,
+                "status": "待核",
+                "decision": None,
+                "created_at": now_iso(),
+            },
+        )
 
     # 按 URL 深度排序，先建浅层父节点，再建深层子节点
     ordered_children = sorted(
@@ -99,109 +121,94 @@ def fuse_positions(
     )
     for child_url in ordered_children:
         parent_map = candidates[child_url]
-        if len(parent_map) == 1:
-            parent_url, items = next(iter(parent_map.items()))
-            decision = "single_parent"
-        else:
-            # 寻找唯一同时具备位置栏与正式导航支持、且来源组独立的父级
-            strong = {}
-            for parent_url, items in parent_map.items():
-                groups = {i["source_group"] for i in items}
-                kinds = {i["source_type"] for i in items}
-                if "breadcrumb" in kinds and "official_nav" in kinds and len(groups) >= 1:
-                    strong[parent_url] = (len(groups), EVIDENCE_RANK["breadcrumb"] + EVIDENCE_RANK["official_nav"])
-            if len(strong) == 1:
-                parent_url = next(iter(strong))
-                items = parent_map[parent_url]
-                decision = "decisive_breadcrumb_nav"
-            else:
-                conflict = {
-                    "child_url": child_url,
-                    "candidate_parents": [
-                        {
-                            "parent_url": p,
-                            "kinds": sorted({i["source_type"] for i in its}),
-                            "source_groups": sorted({i["source_group"] for i in its}),
-                            "evidence_ids": [i["edge_id"] for i in its[:10]],
-                        }
-                        for p, its in sorted(parent_map.items())
-                    ],
-                    "reason": "多个父级证据并存且无唯一决定性证据，按方案 B 交人工裁决",
-                }
-                contested.append(conflict)
-                db.insert(
-                    "review_items",
-                    {
-                        "item_id": new_id("rev"),
-                        "snapshot_id": snapshot_id,
-                        "child_url": child_url,
-                        "candidate_parents_json": jdump(conflict["candidate_parents"]),
-                        "conflict_reason": conflict["reason"],
-                        "status": "待核",
-                        "decision": None,
-                        "created_at": now_iso(),
-                    },
-                )
-                continue
+        decisive = {
+            p: its for p, its in parent_map.items()
+            if {"breadcrumb", "official_nav"} <= {i["source_type"] for i in its}
+        }
 
-        if child_url in by_url or _creates_cycle(positions, child_url, parent_url):
-            conflict = {
-                "child_url": child_url,
-                "candidate_parents": [
-                    {"parent_url": parent_url, "kinds": sorted({i["source_type"] for i in items})}
+        # 采纳路径：唯一决定性父级 + 来自不同来源页的正式导航多路径（企业口径暂不去重）；
+        # 仅当多个父级都具备「位置栏+正式导航」这一语义冲突时才交人工。
+        if len(decisive) >= 2:
+            add_review_item(
+                child_url,
+                [
+                    {
+                        "parent_url": p,
+                        "kinds": sorted({i["source_type"] for i in its}),
+                        "source_groups": sorted({i["source_group"] for i in its}),
+                        "evidence_ids": [i["edge_id"] for i in its[:10]],
+                    }
+                    for p, its in sorted(decisive.items())
                 ],
-                "reason": "同址多路径或成环约束，保留候选交人工",
-            }
-            contested.append(conflict)
-            db.insert(
-                "review_items",
-                {
-                    "item_id": new_id("rev"),
-                    "snapshot_id": snapshot_id,
-                    "child_url": child_url,
-                    "candidate_parents_json": jdump(conflict["candidate_parents"]),
-                    "conflict_reason": conflict["reason"],
-                    "status": "待核",
-                    "decision": None,
-                    "created_at": now_iso(),
-                },
+                "多个父级同时具备位置栏与正式导航的语义证据，按方案 B 交人工裁决",
             )
             continue
 
-        pos_id = new_id("pos")
-        name = next((i["anchor_text"] for i in items if i["anchor_text"]), None) or child_url.rstrip("/").split("/")[-1]
-        parent_pos_id = by_url.get(parent_url)
-        evidence_ids = [i["edge_id"] for i in items]
-        record = {
-            "position_id": pos_id,
-            "source_id": source_id,
-            "parent_position_id": parent_pos_id,
-            "parent_url": parent_url,
-            "path_key": "",
-            "name": name,
-            "url": child_url,
-            "first_seen": now_iso(),
-            "last_seen": now_iso(),
-            "status": "active",
-            "match_basis_json": jdump(
-                {
-                    "rule": decision,
-                    "evidence_ids": evidence_ids,
-                    "source_groups": sorted({i["source_group"] for i in items}),
-                }
-            ),
-        }
-        positions[pos_id] = record
-        by_url[child_url] = pos_id
-        record["path_key"] = _path_of(positions, pos_id)
-        accepted.append(record)
-        db.insert(
-            "column_positions",
-            {k: v for k, v in record.items() if k != "parent_url"},
-        )
+        if decisive:
+            chosen = [(p, its, "decisive_breadcrumb_nav") for p, its in decisive.items()]
+            decisive_groups = {i["source_group"] for i in next(iter(decisive.values()))}
+            for p, its in parent_map.items():
+                if p in decisive:
+                    continue
+                if all(i["source_type"] == "official_nav" and i["source_group"] not in decisive_groups for i in its):
+                    chosen.append((p, its, "secondary_official_nav"))
+        elif len(parent_map) == 1:
+            p, its = next(iter(parent_map.items()))
+            chosen = [(p, its, "single_parent")]
+        elif all(any(i["source_type"] == "official_nav" for i in its) for its in parent_map.values()):
+            chosen = [(p, its, "multi_path_official_nav") for p, its in sorted(parent_map.items())]
+        else:
+            add_review_item(
+                child_url,
+                [
+                    {
+                        "parent_url": p,
+                        "kinds": sorted({i["source_type"] for i in its}),
+                        "source_groups": sorted({i["source_group"] for i in its}),
+                        "evidence_ids": [i["edge_id"] for i in its[:10]],
+                    }
+                    for p, its in sorted(parent_map.items())
+                ],
+                "多个父级证据并存且无唯一结构证据，按方案 B 交人工裁决",
+            )
+            continue
 
-    # 同源多路径：只建疑似同源实体关联，不自动合并位置
-    multi_path_urls = [u for u, m in candidates.items() if len(m) > 1]
+        for parent_url, items, decision in chosen[:3]:
+            if (parent_url, child_url) in by_pair or _creates_cycle(positions, child_url, parent_url):
+                continue
+            pos_id = new_id("pos")
+            name = next((i["anchor_text"] for i in items if i["anchor_text"]), None) or child_url.rstrip("/").split("/")[-1]
+            parent_pos_id = by_url.get(parent_url)
+            record = {
+                "position_id": pos_id,
+                "source_id": source_id,
+                "parent_position_id": parent_pos_id,
+                "parent_url": parent_url,
+                "path_key": "",
+                "name": name,
+                "url": child_url,
+                "first_seen": now_iso(),
+                "last_seen": now_iso(),
+                "status": "active",
+                "match_basis_json": jdump(
+                    {
+                        "rule": decision,
+                        "evidence_ids": [i["edge_id"] for i in items],
+                        "source_groups": sorted({i["source_group"] for i in items}),
+                        "auxiliary_evidence_ids": [i["edge_id"] for i in auxiliary.get(child_url, [])[:10]],
+                    }
+                ),
+            }
+            accepted_parents_by_url[child_url].add(parent_url)
+            positions[pos_id] = record
+            by_pair[(parent_url, child_url)] = pos_id
+            by_url.setdefault(child_url, pos_id)
+            record["path_key"] = _path_of(positions, pos_id)
+            accepted.append(record)
+            db.insert("column_positions", {k: v for k, v in record.items() if k != "parent_url"})
+
+    # 同源多路径：只针对已采纳的结构父子路径建疑似同源实体关联，不自动合并位置
+    multi_path_urls = [u for u, ps in accepted_parents_by_url.items() if len(ps) > 1]
     entity_id = None
     if multi_path_urls:
         entity_id = new_id("ent")
