@@ -39,12 +39,43 @@ class AnnotationRequest(BaseModel):
     trial_flag: int = 0
 
 
+def _subtree_count(n: dict[str, Any]) -> int:
+    return sum(1 + _subtree_count(c) for c in (n.get("c") or []))
+
+
 def create_app(runner: Runner) -> FastAPI:
     app = FastAPI(title="tree_demo", version="0.3")
 
     @app.get("/health")
     def health():
         return {"status": "ok", "db": str(runner.db.path), "parser_version": "v0.2"}
+
+    @app.get("/api/tree")
+    def frontend_tree():
+        """按企业前端原型 REAL_TREES / SITES 结构返回最终栏目树。"""
+        from .export_tree import export_tree
+
+        xlsx = runner.base_dir.parent / "data/delivery.xlsx"
+        compact = runner.base_dir.parent / "data/exported/tree_compact.json"
+        if xlsx.exists():
+            export_tree(xlsx, compact.parent)
+        if not compact.exists():
+            raise HTTPException(404, "tree data not found")
+        data = json.loads(compact.read_text(encoding="utf-8"))
+        sites = [
+            {
+                "id": sid,
+                "code": sid,
+                "name": "国家林业和草原局",
+                "url": "http://www.forestry.gov.cn/",
+                "grade": "S",
+                "status": "正常",
+                "cols": sum(1 + _subtree_count(n) for n in tree),
+                "tree": tree,
+            }
+            for sid, tree in data.items()
+        ]
+        return {"REAL_TREES": data, "SITES": sites}
 
     @app.get("/sources")
     def sources():
