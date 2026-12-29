@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS position_observations (
     anchor_text TEXT,
     breadcrumb TEXT,
     list_verdict TEXT NOT NULL,
+    rule_verdict TEXT,
     evidence_ids_json TEXT NOT NULL,
     review_status TEXT NOT NULL,
     observed_at TEXT NOT NULL

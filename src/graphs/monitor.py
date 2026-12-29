@@ -116,7 +116,11 @@ def build_monitor_graph(
                 continue
             edges = db.all("SELECT * FROM entry_edges WHERE source_state_id=?", (state_id,))
             text = " ".join(e.get("context", "") for e in edges)
-            verdict = classify_list(title=res.get("title") or "", url=url, text=text, edges=edges, model=model)
+            scope = "all" if state.get("arm") == "M3" else "ambiguous"
+            verdict = classify_list(
+                title=res.get("title") or "", url=url, text=text, edges=edges,
+                model=model, use_model_on_ambiguous=(scope == "ambiguous"), model_scope=scope,
+            )
             evidence_rows = db.all("SELECT evidence_id FROM evidence WHERE from_state_id=?", (state_id,))
             db.insert(
                 "position_observations",
@@ -129,6 +133,7 @@ def build_monitor_graph(
                     "anchor_text": res.get("title"),
                     "breadcrumb": None,
                     "list_verdict": verdict["verdict"],
+                    "rule_verdict": verdict.get("rule_verdict"),
                     "evidence_ids_json": jdump([e["evidence_id"] for e in evidence_rows[:20]]),
                     "review_status": "auto",
                     "observed_at": now_iso(),

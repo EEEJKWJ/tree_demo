@@ -17,6 +17,8 @@ class ModelClient:
     def enabled(self) -> bool:
         return bool(self.base_url and self.api_key)
 
+    last_usage: dict[str, Any] | None = None
+
     def classify(self, packet: dict[str, Any]) -> dict[str, Any] | None:
         if not self.enabled:
             return None
@@ -46,10 +48,19 @@ class ModelClient:
             resp.raise_for_status()
             import json
 
-            content = resp.json()["choices"][0]["message"]["content"]
+            body = resp.json()
+            content = body["choices"][0]["message"]["content"]
             parsed = json.loads(content)
             if parsed.get("verdict") not in ("是", "否", "待核"):
                 return None
+            usage = body.get("usage") or {}
+            self.last_usage = {
+                "model": self.model,
+                "input_tokens": usage.get("prompt_tokens"),
+                "output_tokens": usage.get("completion_tokens"),
+                "total_tokens": usage.get("total_tokens"),
+            }
+            parsed["_usage"] = self.last_usage
             return parsed
         except Exception:
             return None
@@ -64,6 +75,7 @@ def classify_list(
     failure_reasons: list[str] | None = None,
     model: ModelClient | None = None,
     use_model_on_ambiguous: bool = False,
+    model_scope: str = "ambiguous",
 ) -> dict[str, Any]:
     """规则先行；难例可选调用 API 模型。返回判定、理由、信号、实体分组。"""
     signals = list_signals(edges, text)
@@ -99,8 +111,10 @@ def classify_list(
     else:
         verdict, reason = "待核", "信号不足，需回查或人工确认"
 
+    rule_verdict = verdict
     model_used = False
-    if use_model_on_ambiguous and verdict == "待核" and model and model.enabled:
+    should_call = (model_scope == "all") or (use_model_on_ambiguous and verdict == "待核")
+    if should_call and model and model.enabled:
         packet = {
             "title": title,
             "url": url,
@@ -120,7 +134,9 @@ def classify_list(
     return {
         "verdict": verdict,
         "reason": reason,
+        "rule_verdict": rule_verdict,
         "signals": signals,
         "entity_group": title if verdict == "是" else "",
         "model_used": model_used,
+        "usage": result.get("_usage") if model_used else None,
     }

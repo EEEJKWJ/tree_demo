@@ -12,6 +12,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", default=str(Path(__file__).resolve().parent.parent / "config.yaml"))
     p.add_argument("--auto-approve", action="store_true", help="仅用于离线测试，跳过写操作审批")
     p.add_argument("--use-model", action="store_true", help="难例调用外部 API 模型")
+    p.add_argument("--model-all", action="store_true", help="所有观测均调用 API 模型（D3b/M3 对照臂）")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("init-db")
@@ -46,13 +47,19 @@ def build_parser() -> argparse.ArgumentParser:
     pl = sub.add_parser("pilot")
     pl.add_argument("--requests", type=int, default=6)
     pl.add_argument("--source", default="forestry")
+    pl.add_argument("--model-all", action="store_true", help="在 D3b 臂对所有观测调用 API 模型")
+    sub.add_parser("model-check")
     sub.add_parser("serve")
     return p
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    runner = Runner(args.config, auto_approve=args.auto_approve, use_model=args.use_model)
+    runner = Runner(
+        args.config,
+        auto_approve=args.auto_approve,
+        use_model=(args.use_model or args.model_all),
+    )
     if args.cmd == "init-db":
         print(f"db initialized: {runner.db.path}")
     elif args.cmd == "run":
@@ -105,8 +112,25 @@ def main() -> None:
             base_dir=Path(args.config).resolve().parent,
             requests=args.requests,
             source_id=args.source,
+            use_model=args.model_all,
         )
         print(json.dumps(report, ensure_ascii=False, default=str, indent=2)[:6000])
+    elif args.cmd == "model-check":
+        from .credentials import resolve
+
+        creds = resolve()
+        if not creds:
+            print(json.dumps({"ok": False, "reason": "no credentials in env or keychain"}, ensure_ascii=False))
+        else:
+            from .classifier import ModelClient
+
+            client = ModelClient(creds.base_url, creds.api_key, creds.model)
+            res = client.classify({"probe": True, "task": "reply with JSON verdict 待核 and reason 连通检查"})
+            print(json.dumps(
+                {"ok": bool(res), "source": creds.source, "base_url": creds.base_url,
+                 "model": creds.model, "usage": client.last_usage, "verdict": (res or {}).get("verdict")},
+                ensure_ascii=False, indent=2,
+            ))
     elif args.cmd == "serve":
         import uvicorn
 

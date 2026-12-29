@@ -8,6 +8,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from .classifier import ModelClient
+from .credentials import resolve as resolve_credentials
 from .config import Config, load_config
 from .db import Database, jdump, jload, new_id, now_iso
 from .fetcher import Fetcher
@@ -43,9 +44,10 @@ class Runner:
         self.fetcher = fetcher or Fetcher(self.config)
         self.gateway = ToolGateway(self.db, self.config, auto_approve=auto_approve)
 
-        base_url, api_key = self.config.api_credentials()
-        model_id = self.config.models["routes"]["classifier"]["model"] if use_model else "none"
-        self.model = ModelClient(base_url, api_key, model_id) if use_model else None
+        creds = resolve_credentials() if use_model else None
+        self.credentials_source = creds.source if creds else None
+        model_id = creds.model if creds else self.config.models["routes"]["classifier"]["model"]
+        self.model = ModelClient(creds.base_url, creds.api_key, model_id) if creds else None
         self._graphs: dict[str, Any] = {}
 
     def graph(self, pipeline: str):

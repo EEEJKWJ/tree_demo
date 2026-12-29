@@ -155,14 +155,33 @@ def build_discovery_graph(
             ]
             # 文本信号：页面标题与上下文拼接的轻量近似，完整正文由归档 HTML 解析补入
             text = " ".join(e.get("context", "") for e in edges)
+            scope = "all" if state.get("arm") == "D3b" else "ambiguous"
             verdict = classify_list(
                 title=row["title"] or "",
                 url=row["final_url"],
                 text=text,
                 edges=edges,
                 model=model,
-                use_model_on_ambiguous=False,
+                use_model_on_ambiguous=(scope == "ambiguous"),
+                model_scope=scope,
             )
+            if verdict.get("model_used") and verdict.get("usage"):
+                u = verdict["usage"]
+                db.insert(
+                    "model_calls",
+                    {
+                        "id": new_id("mcall"),
+                        "run_id": state["run_id"],
+                        "arm": state.get("arm"),
+                        "role": "classifier",
+                        "model_id": u.get("model") or "unknown",
+                        "input_json": jdump({"url": row["final_url"], "title": row["title"]}),
+                        "output_json": jdump({"verdict": verdict["verdict"], "rule_verdict": verdict["rule_verdict"]}),
+                        "tokens": u.get("total_tokens"),
+                        "cost": None,
+                        "created_at": now_iso(),
+                    },
+                )
             evidence_rows = db.all("SELECT evidence_id FROM evidence WHERE from_state_id=?", (state_id,))
             obs_id = new_id("obs")
             db.insert(
@@ -176,6 +195,7 @@ def build_discovery_graph(
                     "anchor_text": row["title"],
                     "breadcrumb": None,
                     "list_verdict": verdict["verdict"],
+                    "rule_verdict": verdict.get("rule_verdict"),
                     "evidence_ids_json": jdump([e["evidence_id"] for e in evidence_rows[:20]]),
                     "review_status": "auto",
                     "observed_at": now_iso(),
