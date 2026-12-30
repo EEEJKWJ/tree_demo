@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS browser_actions (
     result_summary TEXT,
     page_state_id TEXT,
     duration_ms INTEGER,
+    before_hash TEXT,
+    after_hash TEXT,
+    screenshot_path TEXT,
+    action_kind TEXT,
     arm TEXT,
     created_at TEXT NOT NULL
 );
@@ -300,6 +304,12 @@ class Database:
                     ("actions", "INTEGER NOT NULL DEFAULT 0"),
                 ],
                 "position_observations": [("rule_verdict", "TEXT")],
+                "browser_actions": [
+                    ("before_hash", "TEXT"),
+                    ("after_hash", "TEXT"),
+                    ("screenshot_path", "TEXT"),
+                    ("action_kind", "TEXT"),
+                ],
             }
             for table, cols in migrations.items():
                 existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}

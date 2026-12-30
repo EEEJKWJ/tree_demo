@@ -106,6 +106,10 @@ def record_browser_action(
     duration_ms: int,
     arm: str,
     links: list[dict[str, str]] | None = None,
+    before_hash: str | None = None,
+    after_hash: str | None = None,
+    screenshot_path: str | None = None,
+    action_kind: str | None = None,
 ) -> str:
     """把一次浏览器动作与可见入口写入 browser_actions / entry_edges / evidence，保证 G₀ 可回放。"""
     action_id = new_id("br")
@@ -123,16 +127,28 @@ def record_browser_action(
             "result_summary": result_text[:1000],
             "page_state_id": page_state_id,
             "duration_ms": duration_ms,
+            "before_hash": before_hash,
+            "after_hash": after_hash,
+            "screenshot_path": screenshot_path,
+            "action_kind": action_kind,
             "arm": arm,
             "created_at": now_iso(),
         },
     )
     if links and page_state_id:
+        existing = {
+            (r["resolved_url"], r["source_type"])
+            for r in db.all(
+                "SELECT DISTINCT resolved_url, source_type FROM entry_edges WHERE snapshot_id=?",
+                (state["snapshot_id"],),
+            )
+        }
         edge_rows, ev_rows = [], []
         for i, lk in enumerate(links[:200], start=1):
             text, href = str(lk.get("t") or "").strip(), str(lk.get("h") or "").strip()
-            if not href or href.startswith("javascript:"):
+            if not href or href.startswith("javascript:") or (href, "interactive_nav") in existing:
                 continue
+            existing.add((href, "interactive_nav"))
             eid = new_id("ev")
             edge_rows.append(
                 {

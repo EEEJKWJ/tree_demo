@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .browser_mcp import INTERACTIVE_JS, VISIBLE_LINKS_JS, PlaywrightMCPClient, record_browser_action
+from .browser_mcp import VISIBLE_LINKS_JS, PlaywrightMCPClient, record_browser_action
 from .config import Config
 from .credentials import resolve as resolve_credentials
 from .db import Database, jdump, new_id, now_iso
@@ -17,6 +17,28 @@ from .gateway import BudgetExceeded, BudgetGuard, ToolGateway
 
 REF_RE = re.compile(r"\[ref=([a-zA-Z0-9_]+)\]")
 MenuHint = re.compile(r"更多|展开|菜单|导航|栏目|切换|tab|视图", re.I)
+
+POPUP_JS = """() => {
+  const els = Array.from(document.querySelectorAll('div,section,aside'));
+  const hit = els.find(e => { const s=getComputedStyle(e);
+    return (s.position==='fixed'||s.position==='absolute') && parseInt(s.zIndex||'0',10)>100
+      && /关闭|跳过|×/.test((e.innerText||'').slice(0,200)); });
+  if(!hit) return null;
+  const btn = Array.from(hit.querySelectorAll('button,a,span')).find(b=>/关闭|跳过|×|^X$/.test((b.innerText||'').trim()));
+  if(!btn) return null;
+  const label=(btn.innerText||'').trim().slice(0,60); btn.click(); return {clicked:label};
+}"""
+
+SCROLL_JS = """() => { const before=window.scrollY; window.scrollTo(0, document.body.scrollHeight);
+  return {before, after: window.scrollY, height: document.body.scrollHeight}; }"""
+
+EXPAND_JS = """() => {
+  const cands = Array.from(document.querySelectorAll('[aria-expanded="false"], button, summary, a, span'));
+  const hit = cands.find(e => { const s=getComputedStyle(e); const t=(e.innerText||'').trim();
+    return s.display!=='none' && s.visibility!=='hidden' && t.length<=20 && /更多|展开|下拉|全部|菜单/.test(t); });
+  if(!hit) return null;
+  const label=(hit.innerText||'').trim().slice(0,60); hit.click(); return {clicked:label};
+}"""
 
 
 def _archive_html_state(db: Database, state: dict[str, Any], html: str, url: str) -> str:
@@ -45,11 +67,11 @@ def _archive_html_state(db: Database, state: dict[str, Any], html: str, url: str
 
 def _eval_json(client: PlaywrightMCPClient, js: str) -> Any:
     text = PlaywrightMCPClient.content_text(client.call("browser_evaluate", {"function": js}))
-    i = text.find("[")
-    if i < 0:
+    starts = [p for p in (text.find("["), text.find("{")) if p >= 0]
+    if not starts:
         return None
     try:
-        return json.JSONDecoder().raw_decode(text[i:])[0]
+        return json.JSONDecoder().raw_decode(text[min(starts):])[0]
     except Exception:
         return None
 
@@ -84,6 +106,19 @@ def _snapshot_refs(client: PlaywrightMCPClient) -> list[tuple[str, str]]:
     return (hinted + others)[:25]
 
 
+def _call_or_value(v: Any) -> Any:
+    return v() if callable(v) else v
+
+
+def _take_screenshot(client: PlaywrightMCPClient) -> str | None:
+    try:
+        txt = PlaywrightMCPClient.content_text(client.call("browser_take_screenshot"))
+        m = re.search(r"\.playwright-mcp/[^\s\)\]]+\.png", txt)
+        return m.group(0) if m else None
+    except Exception:
+        return None
+
+
 def run_b1(
     *,
     db: Database,
@@ -93,72 +128,103 @@ def run_b1(
     cli_path: str | Path,
     max_actions: int = 20,
 ) -> dict[str, Any]:
-    """B1：Playwright MCP 确定性交互展开，逐动作写 browser_actions 与 G₀。"""
+    """B1：Explorer 式交互序列（清遮挡 → 滚动 → 展开 → 点新入口），前后状态与截图写 G₀。"""
     source = config.source(state["source_id"])
     home = source.home_url
     guard = BudgetGuard(db, state["run_id"], state["budget"])
     client = PlaywrightMCPClient(cli_path, source.allowed_hosts)
     actions = 0
     links_total: dict[str, dict[str, str]] = {}
+    before_hash: str | None = None
+    clicked_refs: set[str] = set()
+    expanded_labels: set[str] = set()
     current_url = home
-    try:
-        for tool, args in [("browser_navigate", {"url": home}), ("browser_snapshot", {})]:
-            if actions >= max_actions:
-                break
-            guard.reserve(actions=1, channel="browser", agent_role="browser_executor")
-            t0 = time.monotonic()
-            res = client.call(tool, args)
-            txt = PlaywrightMCPClient.content_text(res)
-            dom = _eval_dom_html(client)
-            sid = _archive_html_state(db, state, dom or txt, current_url)
-            record_browser_action(
-                db, state=state, tool_name=tool, target=args, result_text=txt,
-                page_state_id=sid, duration_ms=int((time.monotonic() - t0) * 1000),
-                arm="B1",
-            )
-            actions += 1
-            if tool == "browser_navigate":
-                links = _eval_links(client)
-                record_browser_action(
-                    db, state=state, tool_name="browser_evaluate:visible_links", target={"js": "VISIBLE_LINKS_JS"},
-                    result_text=jdump(links[:50]), page_state_id=sid, duration_ms=0, arm="B1", links=links,
-                )
-                for lk in links:
-                    if lk.get("h"):
-                        links_total[lk["h"]] = lk
 
+    def observe_and_record(tool: str, args: dict[str, Any], txt: str, ms: int, kind: str, dom: str = "") -> None:
+        nonlocal before_hash, actions
+        links = _eval_links(client)
+        dom = dom or _eval_dom_html(client)
+        after_hash = hashlib.sha256(dom.encode("utf-8", "ignore")).hexdigest()[:16]
+        sid = _archive_html_state(db, state, dom or (txt + "\n" + jdump(links[:50])), current_url)
+        shot = _take_screenshot(client)
+        record_browser_action(
+            db, state=state, tool_name=tool, target=args, result_text=txt[:1000],
+            page_state_id=sid, duration_ms=ms, arm="B1", links=links,
+            before_hash=before_hash, after_hash=after_hash, screenshot_path=shot, action_kind=kind,
+        )
+        before_hash = after_hash
+        for lk in links:
+            if lk.get("h"):
+                links_total[lk["h"]] = lk
+
+    def spend() -> bool:
+        nonlocal actions
+        if actions >= max_actions:
+            db.append_event(state["run_id"], "browser_explore", "budget_stop", {"actions": actions})
+            return False
+        try:
+            guard.reserve(actions=1, channel="browser", agent_role="browser_executor")
+            return True
+        except BudgetExceeded:
+            db.append_event(state["run_id"], "browser_explore", "budget_stop", {"actions": actions})
+            return False
+
+    try:
+        # 0) 导航与首屏状态
+        if spend():
+            t0 = time.monotonic()
+            res = client.call("browser_navigate", {"url": home})
+            observe_and_record("browser_navigate", {"url": home}, PlaywrightMCPClient.content_text(res),
+                               int((time.monotonic() - t0) * 1000), "navigate")
+            actions += 1
+
+        # 1) 清遮挡弹窗（有才花费）
+        popup = _eval_json(client, POPUP_JS)
+        if popup and spend():
+            t0 = time.monotonic()
+            observe_and_record("browser_evaluate:dismiss_popup", popup,
+                               jdump(popup), int((time.monotonic() - t0) * 1000), "dismiss_popup")
+            actions += 1
+
+        # 2) 滚动加载
+        scroll = _eval_json(client, SCROLL_JS)
+        if scroll and scroll.get("height", 0) > scroll.get("before", 0) and spend():
+            observe_and_record("browser_evaluate:scroll", scroll, jdump(scroll), 0, "scroll")
+            actions += 1
+
+        # 3) 展开 → 点新链接，交替执行直到预算用尽
         while actions < max_actions:
-            try:
-                guard.reserve(actions=1, channel="browser", agent_role="browser_executor")
-            except BudgetExceeded:
-                db.append_event(state["run_id"], "browser_explore", "budget_stop", {"actions": actions})
+            if not spend():
                 break
-            refs = _snapshot_refs(client)
+            actions += 1
+            expanded = _eval_json(client, EXPAND_JS)
+            if expanded and expanded.get("clicked") not in expanded_labels:
+                expanded_labels.add(expanded["clicked"])
+                observe_and_record("browser_evaluate:expand", expanded, jdump(expanded), 0, "expand")
+                continue
+            refs = [(r, l) for r, l in _snapshot_refs(client) if r not in clicked_refs]
             if not refs:
                 break
             ref, label = refs[0]
+            clicked_refs.add(ref)
             t0 = time.monotonic()
             try:
                 res = client.call("browser_click", {"element": label, "ref": ref})
             except Exception as exc:
                 db.append_event(state["run_id"], "browser_explore", "click_failed", {"ref": ref, "reason": str(exc)[:200]})
                 continue
-            txt = PlaywrightMCPClient.content_text(res)
-            links = _eval_links(client)
-            dom = _eval_dom_html(client)
-            sid = _archive_html_state(db, state, dom or (txt + "\n" + jdump(links[:50])), current_url)
-            record_browser_action(
-                db, state=state, tool_name="browser_click", target={"element": label, "ref": ref},
-                result_text=txt[:1000], page_state_id=sid,
-                duration_ms=int((time.monotonic() - t0) * 1000), arm="B1", links=links,
-            )
-            for lk in links:
-                if lk.get("h"):
-                    links_total[lk["h"]] = lk
-            actions += 1
+            observe_and_record("browser_click", {"element": label, "ref": ref},
+                               PlaywrightMCPClient.content_text(res),
+                               int((time.monotonic() - t0) * 1000), "click_link")
     finally:
         client.close()
-    return {"arm": "B1", "actions": actions, "visible_links": len(links_total), "sample_links": list(links_total.values())[:20]}
+    return {
+        "arm": "B1",
+        "actions": actions,
+        "visible_links": len(links_total),
+        "action_kinds": {k: sum(1 for a in db.all("SELECT action_kind FROM browser_actions WHERE run_id=?", (state["run_id"],)) if a["action_kind"] == k) for k in ("navigate", "dismiss_popup", "scroll", "expand", "click_link")},
+        "sample_links": list(links_total.values())[:20],
+    }
 
 
 def run_b2(
@@ -221,8 +287,8 @@ def run_b2(
     return {
         "arm": "B2",
         "actions_budget": max_actions,
-        "steps": getattr(history, "number_of_steps", None),
-        "duration_s": getattr(history, "total_duration_seconds", None),
+        "steps": _call_or_value(getattr(history, "number_of_steps", None)),
+        "duration_s": _call_or_value(getattr(history, "total_duration_seconds", None)),
         "success": getattr(history, "success", None),
         "usage": getattr(history, "total_usage", lambda: None)(),
         "final_result": (

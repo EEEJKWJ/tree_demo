@@ -31,7 +31,10 @@ def main() -> None:
     raw["browser"]["max_actions"] = 20
     runner.config.raw = raw
     b1 = run_arm(runner, arm="B1", pipeline="discovery", budget_override={"per_run_requests": 3, "per_run_actions": 20})
-    b2 = run_arm(runner, arm="B2", pipeline="discovery", budget_override={"per_run_requests": 3, "per_run_actions": 20})
+    import sys
+    b2 = None if "--skip-b2" in sys.argv else run_arm(
+        runner, arm="B2", pipeline="discovery", budget_override={"per_run_requests": 3, "per_run_actions": 20}
+    )
 
     def urls_for(run_id: str) -> set[str]:
         snaps = [s["snapshot_id"] for s in runner.db.all("SELECT snapshot_id FROM snapshots WHERE run_id=?", (run_id,))]
@@ -48,7 +51,7 @@ def main() -> None:
     u2 = urls_for(b2_run["run_id"]) if b2_run else set()
     new_u2 = sorted(u2 - u0)
     report = {
-        "arms": {"B0": b0["status"], "B1": b1["status"], "B2": b2["status"]},
+        "arms": {"B0": b0["status"], "B1": b1["status"], **({"B2": b2["status"]} if b2 else {})},
         "budget": {"per_run_requests": 3, "per_run_actions": 20},
         "B0_unique_urls": len(u0),
         "B1_unique_urls": len(u1),
