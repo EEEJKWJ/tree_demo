@@ -25,3 +25,4 @@ class RunState(TypedDict, total=False):
     pending_approval: dict[str, Any] | None
     errors: list[dict[str, Any]]
     result: dict[str, Any]
+    browser_result: dict[str, Any]

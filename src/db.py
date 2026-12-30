@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS page_states (
     module_count INTEGER,
     anchor_count INTEGER,
     archive_path TEXT,
+    capture_source TEXT NOT NULL DEFAULT 'http',
     fetched_at TEXT NOT NULL,
     failure_reasons_json TEXT
 );
@@ -55,6 +56,21 @@ CREATE TABLE IF NOT EXISTS entry_edges (
     context TEXT,
     anchor_order INTEGER,
     source_type TEXT
+);
+
+CREATE TABLE IF NOT EXISTS browser_actions (
+    action_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'browser',
+    tool_name TEXT NOT NULL,
+    target_json TEXT NOT NULL,
+    snapshot_hash TEXT,
+    result_summary TEXT,
+    page_state_id TEXT,
+    duration_ms INTEGER,
+    arm TEXT,
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS evidence (
@@ -226,7 +242,9 @@ CREATE TABLE IF NOT EXISTS budget_entries (
     run_id TEXT NOT NULL,
     agent_role TEXT,
     model_id TEXT,
+    channel TEXT NOT NULL DEFAULT 'http',
     requests INTEGER NOT NULL DEFAULT 0,
+    actions INTEGER NOT NULL DEFAULT 0,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     estimated_cost REAL NOT NULL DEFAULT 0,
@@ -274,6 +292,20 @@ class Database:
     def init_db(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            # 兼容旧库：补新增列
+            migrations = {
+                "page_states": [("capture_source", "TEXT NOT NULL DEFAULT 'http'")],
+                "budget_entries": [
+                    ("channel", "TEXT NOT NULL DEFAULT 'http'"),
+                    ("actions", "INTEGER NOT NULL DEFAULT 0"),
+                ],
+                "position_observations": [("rule_verdict", "TEXT")],
+            }
+            for table, cols in migrations.items():
+                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+                for name, ddl in cols:
+                    if name not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     def insert(self, table: str, data: dict[str, Any]) -> str:
         cols = list(data.keys())

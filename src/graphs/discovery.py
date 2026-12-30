@@ -9,6 +9,7 @@ from langgraph.types import interrupt
 
 from ..classifier import ModelClient, classify_list
 from ..config import Config
+from ..browser_explore import run_b1, run_b2
 from ..db import Database, jdump, new_id, now_iso
 from ..fetcher import Fetcher, FetchResult
 from ..fusion import fuse_positions
@@ -143,6 +144,22 @@ def build_discovery_graph(
             "evidence_ids": evidence_ids,
             "errors": errors,
         }
+
+    def browser_explore(state: RunState) -> dict[str, Any]:
+        arm = state.get("arm", "")
+        if arm not in ("B1", "B2") or not config.raw.get("browser", {}).get("enabled", False):
+            return {}
+        cap = int(config.raw.get("browser", {}).get("max_actions", 20))
+        kwargs = dict(db=db, config=config, gateway=gateway, state=state, max_actions=cap)
+        if arm == "B1":
+            cli_path = Path(config.raw.get("browser", {}).get("mcp_cli", "node_modules/@playwright/mcp/cli.js"))
+            if not cli_path.is_absolute():
+                cli_path = Path(__file__).resolve().parents[2] / cli_path
+            out = run_b1(cli_path=cli_path, **kwargs)
+        else:
+            out = run_b2(**kwargs)
+        db.append_event(state["run_id"], "browser_explore", "browser_done", out)
+        return {"browser_result": out}
 
     def classify_list_node(state: RunState) -> dict[str, Any]:
         observation_ids = list(state.get("observation_ids", []))
@@ -291,13 +308,15 @@ def build_discovery_graph(
     graph = StateGraph(RunState)
     graph.add_node("load_config", load_config)
     graph.add_node("fetch_frontier", fetch_frontier)
+    graph.add_node("browser_explore", browser_explore)
     graph.add_node("classify_list", classify_list_node)
     graph.add_node("fuse_tree", fuse_tree)
     graph.add_node("plan_review", plan_review)
     graph.add_node("finalize", finalize)
     graph.add_edge(START, "load_config")
     graph.add_edge("load_config", "fetch_frontier")
-    graph.add_edge("fetch_frontier", "classify_list")
+    graph.add_edge("fetch_frontier", "browser_explore")
+    graph.add_edge("browser_explore", "classify_list")
     graph.add_edge("classify_list", "fuse_tree")
     graph.add_edge("fuse_tree", "plan_review")
     graph.add_conditional_edges(

@@ -49,6 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--source", default="forestry")
     pl.add_argument("--model-all", action="store_true", help="在 D3b 臂对所有观测调用 API 模型")
     sub.add_parser("model-check")
+    bc = sub.add_parser("browser-arm")
+    bc.add_argument("--arm", choices=["B0", "B1", "B2"], required=True)
+    bc.add_argument("--requests", type=int, default=3)
+    bc.add_argument("--actions", type=int, default=6)
+    bc.add_argument("--source", default="forestry")
     sub.add_parser("serve")
     return p
 
@@ -131,6 +136,16 @@ def main() -> None:
                  "model": creds.model, "usage": client.last_usage, "verdict": (res or {}).get("verdict")},
                 ensure_ascii=False, indent=2,
             ))
+    elif args.cmd == "browser-arm":
+        from .evaluation import run_arm
+
+        raw = dict(runner.config.raw)
+        raw.setdefault("browser", {})["enabled"] = args.arm in ("B1", "B2")
+        raw["browser"]["max_actions"] = args.actions
+        runner.config.raw = raw
+        override = {"per_run_requests": args.requests, "per_run_actions": args.actions}
+        out = run_arm(runner, arm=args.arm, source_id=args.source, pipeline="discovery", budget_override=override)
+        print(json.dumps({"run_id": out["run_id"], "status": out["status"], "arm": args.arm}, ensure_ascii=False, indent=2))
     elif args.cmd == "serve":
         import uvicorn
 

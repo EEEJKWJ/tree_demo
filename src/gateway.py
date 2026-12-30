@@ -62,6 +62,7 @@ class BudgetGuard:
         rows = self.db.all("SELECT * FROM budget_entries WHERE run_id=?", (self.run_id,))
         return {
             "requests": sum(r["requests"] for r in rows),
+            "actions": sum(r["actions"] for r in rows),
             "tokens": sum(r["input_tokens"] + r["output_tokens"] for r in rows),
             "cost": sum(r["actual_cost"] or r["estimated_cost"] for r in rows),
         }
@@ -70,14 +71,17 @@ class BudgetGuard:
         self,
         *,
         requests: int = 0,
+        actions: int = 0,
         tokens: int = 0,
         cost: float = 0.0,
+        channel: str = "http",
         agent_role: str = "executor",
         model_id: str = "none",
     ) -> dict[str, float]:
         used = self.used()
         projected = {
             "requests": used["requests"] + requests,
+            "actions": used["actions"] + actions,
             "tokens": used["tokens"] + tokens,
             "cost": used["cost"] + cost,
         }
@@ -92,7 +96,9 @@ class BudgetGuard:
                 "run_id": self.run_id,
                 "agent_role": agent_role,
                 "model_id": model_id,
+                "channel": channel,
                 "requests": requests,
+                "actions": actions,
                 "input_tokens": tokens,
                 "estimated_cost": cost,
                 "created_at": now_iso(),

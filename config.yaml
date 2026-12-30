@@ -13,9 +13,14 @@ models:
   api_key_env: "OPENAI_API_KEY"
   budget:
     per_run_requests: 300
+    per_run_actions: 20
     per_run_tokens: 200000
     per_run_cost: 5.0
     per_source_daily_requests: 600
+browser:
+  mcp_cli: "node_modules/@playwright/mcp/cli.js"
+  max_actions: 20
+  enabled: false
 sources:
   - site_id: forestry
     home_url: "https://www.forestry.gov.cn/"

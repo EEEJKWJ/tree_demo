@@ -233,3 +233,7 @@ artifacts/
 logs/
 
 pilot/
+
+# 浏览器智能体本地依赖与快照
+node_modules/
+.playwright-*
