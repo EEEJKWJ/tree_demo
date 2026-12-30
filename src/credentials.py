@@ -9,6 +9,7 @@ KEYCHAIN_SERVICE = "WebTopologyResearch.Qwen"
 KEYCHAIN_ACCOUNT = "DASHSCOPE_API_KEY"
 DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "qwen3-vl-plus"
+LAST_ERROR = ""
 
 
 @dataclass
@@ -37,14 +38,18 @@ def from_keychain() -> Credentials | None:
         res = subprocess.run(
             ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE,
              "-a", KEYCHAIN_ACCOUNT, "-w"],
-            capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=90, stdin=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        global LAST_ERROR
+        LAST_ERROR = f"keychain_{type(exc).__name__}"
         return None
     if res.returncode:
+        LAST_ERROR = f"keychain_rc_{res.returncode}"
         return None
     value = res.stdout.strip()
     if not re.fullmatch(rb"[!-~]{8,512}", value):
+        LAST_ERROR = "keychain_format_invalid"
         return None
     return Credentials(
         base_url=DEFAULT_BASE_URL,

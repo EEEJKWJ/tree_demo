@@ -170,12 +170,18 @@ def run_b2(
     max_actions: int = 20,
 ) -> dict[str, Any]:
     """B2：Browser Use 自主探索对照臂，注册 G₀ 写入工具与预算检查，不赋予写树权。"""
+    import os
+
+    os.environ.setdefault("ANONYMIZED_TELEMETRY", "false")
     from browser_use import Agent, ChatOpenAI
+    from browser_use.browser import Browser
     from browser_use.tools import Tools
 
     creds = resolve_credentials()
     if not creds:
-        return {"arm": "B2", "actions": 0, "error": "credentials unavailable"}
+        from . import credentials
+
+        return {"arm": "B2", "actions": 0, "error": f"credentials unavailable ({credentials.LAST_ERROR or 'env and keychain both empty'})"}
     source = config.source(state["source_id"])
     guard = BudgetGuard(db, state["run_id"], state["budget"])
     tools = Tools()
@@ -209,11 +215,18 @@ def run_b2(
     except BudgetExceeded as exc:
         return {"arm": "B2", "actions": 0, "error": str(exc)}
     llm = ChatOpenAI(model=creds.model, api_key=creds.api_key, base_url=creds.base_url, temperature=0)
-    agent = Agent(task=task, llm=llm, tools=tools, max_actions=max_actions)
-    history = asyncio.run(agent.run(max_steps=max_actions))
+    browser = Browser("chromium", allowed_domains=source.allowed_hosts)
+    agent = Agent(task=task, llm=llm, tools=tools, browser=browser)
+    history = asyncio.run(agent.run(max_steps=max_actions, timeout=600))
     return {
         "arm": "B2",
         "actions_budget": max_actions,
-        "history_steps": len(getattr(history, "history", []) or []),
-        "final_result": str(getattr(history, "final_result", ""))[:1000],
+        "steps": getattr(history, "number_of_steps", None),
+        "duration_s": getattr(history, "total_duration_seconds", None),
+        "success": getattr(history, "success", None),
+        "usage": getattr(history, "total_usage", lambda: None)(),
+        "final_result": (
+            history.final_result() if callable(getattr(history, "final_result", None))
+            else str(getattr(history, "final_result", ""))
+        )[:1000],
     }
